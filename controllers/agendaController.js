@@ -1,6 +1,5 @@
 import ActividadAgenda from "../models/ActividadAgenda.js";
-import MantenimientoCierreMensual from "../models/MantenimientoCierreMensual.js";
-import { DataTypes, Op } from "sequelize";
+import { DataTypes } from "sequelize";
 
 const tiposPermitidos = ["tarea", "mantenimiento", "renovacion", "reunion", "recordatorio"];
 const prioridadesPermitidas = ["baja", "media", "alta"];
@@ -57,85 +56,6 @@ const limpiarPayload = (body) => ({
   entidadTipo: entidadesPermitidas.includes(body.entidadTipo) ? body.entidadTipo : "ninguna",
   entidadId: body.entidadId?.trim() || null,
   entidadNombre: body.entidadNombre?.trim() || null,
-});
-
-const limpiarPeriodo = (query) => {
-  const fecha = new Date();
-  const anio = Number(query.anio || fecha.getFullYear());
-  const mes = Number(query.mes || fecha.getMonth() + 1);
-
-  return {
-    anio: Number.isInteger(anio) && anio >= 2000 && anio <= 2100 ? anio : fecha.getFullYear(),
-    mes: Number.isInteger(mes) && mes >= 1 && mes <= 12 ? mes : fecha.getMonth() + 1,
-  };
-};
-
-const rangoMes = (anio, mes) => {
-  const inicio = `${anio}-${String(mes).padStart(2, "0")}-01`;
-  const finDate = new Date(anio, mes, 0);
-  const fin = `${anio}-${String(mes).padStart(2, "0")}-${String(finDate.getDate()).padStart(2, "0")}`;
-
-  return { inicio, fin };
-};
-
-const calcularResumenMantenimientos = async (usuarioId, anio, mes) => {
-  await asegurarEsquemaAgenda();
-
-  const { inicio, fin } = rangoMes(anio, mes);
-  const mantenimientos = await ActividadAgenda.findAll({
-    where: {
-      usuarioId,
-      tipo: "mantenimiento",
-      fecha: {
-        [Op.between]: [inicio, fin],
-      },
-    },
-    order: [
-      ["fecha", "ASC"],
-      ["hora", "ASC"],
-      ["createdAt", "DESC"],
-    ],
-  });
-
-  const programados = mantenimientos.length;
-  const realizados = mantenimientos.filter((item) => item.estado === "completada").length;
-  const cancelados = mantenimientos.filter((item) => item.estado === "cancelada").length;
-  const pendientes = mantenimientos.filter((item) => item.estado === "pendiente").length;
-  const fueraDeTiempo = mantenimientos.filter(
-    (item) =>
-      item.estado === "completada" &&
-      item.fechaRealizacion &&
-      item.fecha &&
-      item.fechaRealizacion > item.fecha
-  ).length;
-  const porcentajeCumplimiento = programados ? Number(((realizados / programados) * 100).toFixed(2)) : 0;
-
-  return {
-    anio,
-    mes,
-    programados,
-    realizados,
-    pendientes,
-    cancelados,
-    fueraDeTiempo,
-    porcentajeCumplimiento,
-    mantenimientos,
-  };
-};
-
-const serializarCierreMantenimiento = (cierre) => ({
-  id: cierre.id,
-  anio: cierre.anio,
-  mes: cierre.mes,
-  programados: Number(cierre.programados || 0),
-  realizados: Number(cierre.realizados || 0),
-  pendientes: Number(cierre.pendientes || 0),
-  cancelados: Number(cierre.cancelados || 0),
-  fueraDeTiempo: Number(cierre.fueraDeTiempo || 0),
-  porcentajeCumplimiento: Number(cierre.porcentajeCumplimiento || 0),
-  comentario: cierre.comentario || "",
-  createdAt: cierre.createdAt,
-  updatedAt: cierre.updatedAt,
 });
 
 const buscarActividadUsuario = async (id, usuarioId) => {
@@ -273,81 +193,5 @@ export const eliminarActividadAgenda = async (req, res) => {
     res.json({ mensaje: "Actividad eliminada correctamente." });
   } catch (error) {
     res.status(500).json({ error: error.message });
-  }
-};
-
-export const obtenerCierresMantenimientos = async (req, res) => {
-  try {
-    const { anio } = limpiarPeriodo(req.query);
-
-    const cierres = await MantenimientoCierreMensual.findAll({
-      where: {
-        usuarioId: req.usuario.id,
-        anio,
-      },
-      order: [["mes", "ASC"]],
-    });
-
-    res.json(cierres.map(serializarCierreMantenimiento));
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-};
-
-export const previsualizarCierreMantenimientos = async (req, res) => {
-  try {
-    const { anio, mes } = limpiarPeriodo(req.query);
-    const resumen = await calcularResumenMantenimientos(req.usuario.id, anio, mes);
-
-    res.json({
-      ...resumen,
-      mantenimientos: resumen.mantenimientos.map((item) => ({
-        id: item.id,
-        titulo: item.titulo,
-        fecha: item.fecha,
-        fechaRealizacion: item.fechaRealizacion,
-        estado: item.estado,
-        responsable: item.responsable,
-        entidadNombre: item.entidadNombre,
-      })),
-    });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-};
-
-export const guardarCierreMantenimientos = async (req, res) => {
-  try {
-    const { anio, mes } = limpiarPeriodo(req.body);
-    const resumen = await calcularResumenMantenimientos(req.usuario.id, anio, mes);
-    const payload = {
-      usuarioId: req.usuario.id,
-      anio,
-      mes,
-      programados: resumen.programados,
-      realizados: resumen.realizados,
-      pendientes: resumen.pendientes,
-      cancelados: resumen.cancelados,
-      fueraDeTiempo: resumen.fueraDeTiempo,
-      porcentajeCumplimiento: resumen.porcentajeCumplimiento,
-      comentario: req.body.comentario?.trim() || null,
-    };
-
-    const [cierre, creado] = await MantenimientoCierreMensual.findOrCreate({
-      where: {
-        usuarioId: req.usuario.id,
-        anio,
-        mes,
-      },
-      defaults: payload,
-    });
-
-    if (!creado) {
-      await cierre.update(payload);
-    }
-
-    res.status(201).json(serializarCierreMantenimiento(cierre));
-  } catch (error) {
-    res.status(400).json({ error: error.message });
   }
 };

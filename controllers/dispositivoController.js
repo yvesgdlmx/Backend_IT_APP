@@ -3,6 +3,7 @@ import CuentasPadres from "../models/CuentasPadres.js";
 import CuentasHijas from "../models/CuentasHijas.js";
 import Licencia from "../models/Licencia.js";
 import LicenciaDispositivo from "../models/LicenciaDispositivo.js";
+import { permiteLicencias } from "../helpers/tiposDispositivo.js";
 
 const includeDispositivos = [
   {
@@ -69,49 +70,6 @@ const resolverAsignacion = async ({ cuentaPadreId, cuentaHijaId }) => {
   };
 };
 
-const normalizarLicenciaIds = (licenciaIds = []) =>
-  [...new Set((Array.isArray(licenciaIds) ? licenciaIds : []).filter(Boolean))];
-
-const sincronizarLicenciasDispositivo = async (dispositivoId, licenciaIds = []) => {
-  const idsDeseados = normalizarLicenciaIds(licenciaIds);
-
-  const asignacionesActuales = await LicenciaDispositivo.findAll({
-    where: { dispositivoId, estado: "activa" },
-  });
-
-  const idsActuales = new Set(asignacionesActuales.map((asignacion) => asignacion.licenciaId));
-  const idsNuevos = idsDeseados.filter((id) => !idsActuales.has(id));
-  const idsRemovidos = asignacionesActuales.filter((asignacion) => !idsDeseados.includes(asignacion.licenciaId));
-
-  for (const asignacion of idsRemovidos) {
-    await asignacion.update({
-      estado: "liberada",
-      fechaLiberacion: new Date(),
-    });
-  }
-
-  for (const licenciaId of idsNuevos) {
-    const licencia = await Licencia.findByPk(licenciaId);
-
-    if (!licencia) {
-      throw new Error("Una de las licencias seleccionadas no existe.");
-    }
-
-    const asignacionesActivas = await LicenciaDispositivo.count({
-      where: { licenciaId, estado: "activa" },
-    });
-
-    if (asignacionesActivas >= Number(licencia.cantidadTotal || 0)) {
-      throw new Error(`No hay cupos disponibles para ${licencia.nombre}.`);
-    }
-
-    await LicenciaDispositivo.create({
-      licenciaId,
-      dispositivoId,
-    });
-  }
-};
-
 export const obtenerDispositivos = async (req, res) => {
   try {
     const dispositivos = await Dispositivos.findAll({
@@ -143,7 +101,11 @@ export const obtenerDispositivo = async (req, res) => {
 
 export const crearDispositivo = async (req, res) => {
   try {
-    const { marca, modelo, serie, tipoEquipo, nombreSistema, area, usuarioActual, estadoInventario, observaciones, licenciaIds } = req.body;
+    if (Object.hasOwn(req.body, "licenciaIds")) {
+      return res.status(400).json({ error: "Gestiona las asignaciones desde la sección Licencias." });
+    }
+
+    const { marca, modelo, serie, tipoEquipo, nombreSistema, area, usuarioActual, estadoInventario, observaciones } = req.body;
     const asignacion = await resolverAsignacion(req.body);
 
     const dispositivo = await Dispositivos.create({
@@ -159,8 +121,6 @@ export const crearDispositivo = async (req, res) => {
       ...asignacion,
     });
 
-    await sincronizarLicenciasDispositivo(dispositivo.id, licenciaIds);
-
     const dispositivoCompleto = await Dispositivos.findByPk(dispositivo.id, {
       include: includeDispositivos,
     });
@@ -173,14 +133,30 @@ export const crearDispositivo = async (req, res) => {
 
 export const actualizarDispositivo = async (req, res) => {
   try {
+    if (Object.hasOwn(req.body, "licenciaIds")) {
+      return res.status(400).json({ error: "Gestiona las asignaciones desde la sección Licencias." });
+    }
+
     const dispositivo = await Dispositivos.findByPk(req.params.id);
 
     if (!dispositivo) {
       return res.status(404).json({ error: "Dispositivo no encontrado." });
     }
 
-    const { marca, modelo, serie, tipoEquipo, nombreSistema, area, usuarioActual, estadoInventario, observaciones, licenciaIds } = req.body;
+    const { marca, modelo, serie, tipoEquipo, nombreSistema, area, usuarioActual, estadoInventario, observaciones } = req.body;
     const asignacion = await resolverAsignacion(req.body);
+
+    if (!permiteLicencias(tipoEquipo ?? dispositivo.tipoEquipo)) {
+      const licenciasActivas = await LicenciaDispositivo.count({
+        where: { dispositivoId: dispositivo.id, estado: "activa" },
+      });
+
+      if (licenciasActivas > 0) {
+        return res.status(400).json({
+          error: "Libera las licencias de este equipo desde Licencias antes de cambiarlo a un tipo distinto de laptop, PC de escritorio o mini PC.",
+        });
+      }
+    }
 
     await dispositivo.update({
       marca,
@@ -194,10 +170,6 @@ export const actualizarDispositivo = async (req, res) => {
       observaciones: observaciones || null,
       ...asignacion,
     });
-
-    if (Array.isArray(licenciaIds)) {
-      await sincronizarLicenciasDispositivo(dispositivo.id, licenciaIds);
-    }
 
     const dispositivoActualizado = await Dispositivos.findByPk(dispositivo.id, {
       include: includeDispositivos,
