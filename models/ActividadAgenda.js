@@ -52,6 +52,14 @@ const ActividadAgenda = sequelize.define(
       type: DataTypes.DATEONLY,
       allowNull: true,
     },
+    serieId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+    },
+    correoNotificadoFecha: {
+      type: DataTypes.DATEONLY,
+      allowNull: true,
+    },
     responsable: {
       type: DataTypes.STRING,
       allowNull: true,

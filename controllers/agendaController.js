@@ -1,5 +1,7 @@
 import ActividadAgenda from "../models/ActividadAgenda.js";
 import { DataTypes } from "sequelize";
+import { randomUUID } from "node:crypto";
+import { generarFechasAgenda } from "../utils/recurrenciaAgenda.js";
 
 const tiposPermitidos = ["tarea", "mantenimiento", "renovacion", "reunion", "recordatorio"];
 const prioridadesPermitidas = ["baja", "media", "alta"];
@@ -15,6 +17,20 @@ const asegurarEsquemaAgenda = async () => {
 
       try {
         const tabla = await queryInterface.describeTable(tablaAgenda);
+
+        if (!tabla.correoNotificadoFecha) {
+          await queryInterface.addColumn(tablaAgenda, "correoNotificadoFecha", {
+            type: DataTypes.DATEONLY,
+            allowNull: true,
+          });
+        }
+
+        if (!tabla.serieId) {
+          await queryInterface.addColumn(tablaAgenda, "serieId", {
+            type: DataTypes.UUID,
+            allowNull: true,
+          });
+        }
 
         if (!tabla.fechaRealizacion) {
           await queryInterface.addColumn(tablaAgenda, "fechaRealizacion", {
@@ -112,6 +128,22 @@ export const crearActividadAgenda = async (req, res) => {
 
     if (!payload.fecha) {
       return res.status(400).json({ error: "La fecha es obligatoria." });
+    }
+
+    const fechas = generarFechasAgenda(payload.fecha, req.body.recurrencia);
+    if (req.body.recurrencia && req.body.recurrencia.frecuencia !== "ninguna") {
+      const serieId = randomUUID();
+      const actividades = await ActividadAgenda.sequelize.transaction((transaction) =>
+        ActividadAgenda.bulkCreate(fechas.map((fecha) => ({
+          ...payload,
+          fecha,
+          estado: "pendiente",
+          fechaRealizacion: null,
+          serieId,
+          usuarioId: req.usuario.id,
+        })), { transaction, validate: true })
+      );
+      return res.status(201).json(actividades);
     }
 
     const actividad = await ActividadAgenda.create({

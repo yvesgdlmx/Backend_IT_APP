@@ -27,6 +27,7 @@ import espacioTrabajoRoutes from "./routes/espacioTrabajoRoutes.js";
 import usuarioRoutes from "./routes/usuarioRoutes.js";
 import licenciaRoutes from "./routes/licenciaRoutes.js";
 import agendaRoutes from "./routes/agendaRoutes.js";
+import { iniciarNotificacionesAgenda } from "./services/notificacionesAgenda.js";
 import inventarioEquipoRoutes from "./routes/inventarioEquipoRoutes.js";
 import mapaIpRoutes from "./routes/mapaIpRoutes.js";
 import { proteger } from "./middleware/authMiddleware.js";
@@ -231,6 +232,20 @@ const prepararEsquemaAgenda = async () => {
   try {
     const tabla = await queryInterface.describeTable(tablaAgenda);
 
+    if (!tabla.correoNotificadoFecha) {
+      await queryInterface.addColumn(tablaAgenda, "correoNotificadoFecha", {
+        type: DataTypes.DATEONLY,
+        allowNull: true,
+      });
+    }
+
+    if (!tabla.serieId) {
+      await queryInterface.addColumn(tablaAgenda, "serieId", {
+        type: DataTypes.UUID,
+        allowNull: true,
+      });
+    }
+
     if (!tabla.fechaRealizacion) {
       await queryInterface.addColumn(tablaAgenda, "fechaRealizacion", {
         type: DataTypes.DATEONLY,
@@ -326,6 +341,7 @@ const PORT = process.env.PORT || 3000;
 
 const iniciarServidor = async () => {
   await conectarDB();
+  iniciarNotificacionesAgenda();
 
   app.listen(PORT, () => {
     console.log(`Servidor corriendo en el puerto ${PORT}`);
