@@ -1,17 +1,14 @@
 import EspacioTrabajo from "../models/EspacioTrabajo.js";
+import {
+  descartarArchivosSubidos,
+  limpiarArchivosTemporales,
+  parseArchivos,
+  subirArchivosTrabajo,
+} from "../services/archivosTrabajo.js";
 
 const tiposPermitidos = ["actividad", "nota", "apunte"];
 const prioridadesPermitidas = ["baja", "media", "alta"];
 const estadosPermitidos = ["pendiente", "completada"];
-
-const parseArchivos = (valor) => {
-  try {
-    const archivos = JSON.parse(valor || "[]");
-    return Array.isArray(archivos) ? archivos : [];
-  } catch {
-    return [];
-  }
-};
 
 const serializarItem = (item) => {
   const plano = item.toJSON();
@@ -21,22 +18,13 @@ const serializarItem = (item) => {
   };
 };
 
-const archivosSubidos = (files = []) =>
-  files.map((file) => ({
-    nombre: file.originalname,
-    archivo: file.filename,
-    url: `/uploads/trabajo/${file.filename}`,
-    mime: file.mimetype,
-    tipo: file.mimetype.startsWith("video/") ? "video" : "imagen",
-    tamano: file.size,
-  }));
-
-const buscarItemUsuario = async (id, usuarioId) => {
+const buscarItemUsuario = async (id, usuarioId, opciones) => {
   const item = await EspacioTrabajo.findOne({
     where: {
       id,
       usuarioId,
     },
+    ...opciones,
   });
 
   return item;
@@ -65,6 +53,9 @@ export const obtenerItemsTrabajo = async (req, res) => {
 };
 
 export const crearItemTrabajo = async (req, res) => {
+  const nuevosArchivos = [];
+  let guardando = false;
+  let item;
   try {
     const { tipo, titulo, contenido, prioridad, fechaLimite } = req.body;
 
@@ -76,32 +67,37 @@ export const crearItemTrabajo = async (req, res) => {
       return res.status(400).json({ error: "El titulo es obligatorio." });
     }
 
-    const item = await EspacioTrabajo.create({
+    const valores = {
       usuarioId: req.usuario.id,
       tipo,
       titulo: titulo.trim(),
       contenido: contenido?.trim() || "",
       prioridad: prioridadesPermitidas.includes(prioridad) ? prioridad : "media",
       fechaLimite: fechaLimite || null,
-      archivos: JSON.stringify(archivosSubidos(req.files)),
-    });
-
-    res.status(201).json(serializarItem(item));
+    };
+    await subirArchivosTrabajo(req.files, nuevosArchivos);
+    guardando = true;
+    item = await EspacioTrabajo.create({ ...valores, archivos: JSON.stringify(nuevosArchivos) });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (!guardando) await descartarArchivosSubidos(nuevosArchivos);
+    return res.status(error.status || 400).json({ error: error.message });
+  } finally {
+    await limpiarArchivosTemporales(req.files);
   }
+
+  res.status(201).json(serializarItem(item));
 };
 
 export const actualizarItemTrabajo = async (req, res) => {
+  const nuevosArchivos = [];
+  let guardando = false;
+  let item;
   try {
-    const item = await buscarItemUsuario(req.params.id, req.usuario.id);
+    item = await buscarItemUsuario(req.params.id, req.usuario.id);
 
     if (!item) {
       return res.status(404).json({ error: "Registro no encontrado." });
     }
-
-    const archivosActuales = parseArchivos(item.archivos);
-    const nuevosArchivos = archivosSubidos(req.files);
 
     const cambios = {};
 
@@ -111,16 +107,32 @@ export const actualizarItemTrabajo = async (req, res) => {
     if (estadosPermitidos.includes(req.body.estado)) cambios.estado = req.body.estado;
     if (req.body.fechaLimite !== undefined) cambios.fechaLimite = req.body.fechaLimite || null;
 
-    if (nuevosArchivos.length > 0) {
-      cambios.archivos = JSON.stringify([...archivosActuales, ...nuevosArchivos]);
+    await subirArchivosTrabajo(req.files, nuevosArchivos);
+    guardando = true;
+    if (nuevosArchivos.length === 0) {
+      await item.update(cambios);
+    } else {
+      item = await EspacioTrabajo.sequelize.transaction(async (transaction) => {
+        const actual = await buscarItemUsuario(req.params.id, req.usuario.id, { transaction, lock: true });
+        if (!actual) return null;
+
+        const archivos = [...parseArchivos(actual.archivos), ...nuevosArchivos];
+        return actual.update({ ...cambios, archivos: JSON.stringify(archivos) }, { transaction });
+      });
     }
 
-    await item.update(cambios);
-
-    res.json(serializarItem(item));
+    if (!item) {
+      await descartarArchivosSubidos(nuevosArchivos);
+      return res.status(404).json({ error: "Registro no encontrado." });
+    }
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (!guardando) await descartarArchivosSubidos(nuevosArchivos);
+    return res.status(error.status || 400).json({ error: error.message });
+  } finally {
+    await limpiarArchivosTemporales(req.files);
   }
+
+  res.json(serializarItem(item));
 };
 
 export const completarActividad = async (req, res) => {
